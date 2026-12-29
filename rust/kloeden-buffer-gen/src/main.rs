@@ -76,13 +76,33 @@ fn write_buffer(args: &Args) -> io::Result<Meta> {
     let bin_path = args.out_dir.join("brownian_increments.bin");
     let meta_path = args.out_dir.join("brownian_increments.meta");
 
+    let invalid = |s| io::Error::new(io::ErrorKind::InvalidInput, s);
+    if args.n_paths < 2
+        || args.n_steps == 0
+        || !args.t.is_finite()
+        || args.t <= 0.0
+        || !args.x0.is_finite()
+        || args.x0 <= 0.0
+    {
+        return Err(invalid("invalid fixture parameters"));
+    }
+    let total = args
+        .n_paths
+        .checked_mul(args.n_steps)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n <= isize::MAX as usize / 8)
+        .ok_or_else(|| invalid("fixture byte extent overflow"))?;
     let dt = args.t / args.n_steps as f64;
+    if dt <= 0.0 || !dt.is_finite() {
+        return Err(invalid("invalid fixture timestep"));
+    }
     let sqrt_dt = dt.sqrt();
     let normal = Normal::new(0.0, 1.0).unwrap();
     let mut rng = ChaCha12Rng::seed_from_u64(args.seed);
 
-    let total = (args.n_paths as usize) * (args.n_steps as usize);
-    let mut buf = Vec::with_capacity(total * 8);
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(total * 8)
+        .map_err(|_| invalid("cannot allocate fixture"))?;
     let mut hasher = Sha256::new();
 
     for _ in 0..total {

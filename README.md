@@ -1,54 +1,47 @@
 # kloeden
 
-Benchmark companion to [`elworthy`](https://github.com/alejandro-soto-franco/elworthy) and [`pathwise`](https://github.com/alejandro-soto-franco/pathwise). Hand-written SIMD C++ benchmarked against Rust with LLVM and Cranelift backends on SDE + Monte Carlo Greeks workloads, single thread, pinned core.
+Reproducible scalar stochastic-numerics benchmark companion to [Kunita](https://github.com/alejandro-soto-franco/kunita) and [Elworthy](https://github.com/alejandro-soto-franco/elworthy).
 
-Named after Peter Kloeden (Kloeden-Platen, *Numerical Solution of Stochastic Differential Equations*, Springer 1992).
+Named after Peter Kloeden, coauthor of *Numerical Solution of Stochastic Differential Equations* (1992).
 
-## Status
+## Scope
 
-v1 scaffold: scalar Euler on GBM wired end-to-end for both sides. Milstein, Taylor 1.5, AVX2 F64X4, and the Bismut-Elworthy-Li digital-delta correctness table are follow-on work.
+| Lane | Workload | Input provenance |
+|---|---|---|
+| Strict C++ and hand-written Rust | Euler, Milstein, strong Taylor 1.5 on GBM | Identical immutable Brownian increments |
+| Fast-math C++ | The same three schemes | Identical increments, distinct floating-point semantics |
+| Elworthy 0.1.4 JIT | Euler and Milstein | Independent RNG, included in timing |
+| Exact GBM likelihood score | Digital delta, C++ and Rust/Elworthy | Identical Brownian increments; no time-discretization bias |
 
-## Quick start
+The hand-written Rust lane is not a call into Pathwise or Kunita. JIT timings are end-to-end, not an isolated kernel-speed ratio. Published receipts are finite conformance evidence, not a claim of universal accuracy or machine-independent throughput.
 
-Prereqs (Fedora 43):
+## Reproduce
+
+Prerequisites: C++20 compiler with `std::format`, CMake, Google Benchmark, GoogleTest, OpenSSL, Rust 1.98, Python 3.11+.
+
+On Fedora:
 
 ```bash
 sudo dnf install -y gtest-devel google-benchmark-devel openssl-devel cmake gcc-c++ python3
 ```
 
-Rust toolchain: whichever `rustup` default is active (MSRV 1.75).
-
-End-to-end:
+Generate a deterministic fixture and check strict C++ against Rust terminal-by-terminal:
 
 ```bash
-./scripts/run-bench.sh
-cat docs/results.md
+./scripts/gen-fixtures.sh
+./scripts/replay.sh
 ```
 
-What the orchestrator does (see `scripts/run-bench.sh`):
+Run the full benchmark, selecting an allowed CPU core:
 
-1. `gen-fixtures.sh` produces deterministic `fixtures/brownian_increments.{bin,meta}` (sha256 pinned).
-2. CMake configure + build (`kloeden_strict`, `kloeden_fast`).
-3. Run Google Benchmark for both C++ targets on the shared buffer.
-4. Run Criterion for the Rust side on the same buffer.
-5. `collate.py` merges CSVs into `docs/results.md`; `verify.py` asserts cross-language integrity within 4 sigma.
-
-Outputs:
-
-- `results/*.csv`: one row per (impl, scheme, process, width, payoff) cell. Gitignored.
-- `docs/results.md`: human-readable Table A (more tables land in follow-on plans).
-- `fixtures/*`: Brownian increments + TOML sidecar. Gitignored.
-
-## SELinux note (Fedora / RHEL)
-
-Cranelift JIT (used inside `elworthy-rt`, which kloeden will add to the benchmark mix in the next plan) needs `execmem`. Under SELinux `enforcing` you may hit:
-
-```
-Error: cranelift module error: Backend error: unable to make memory readable+executable
+```bash
+CORE=2 ./scripts/run-bench.sh
 ```
 
-Workarounds: run via `cargo test`, or `sudo setsebool -P selinuxuser_execheap 1`. The current scaffold plan does not exercise Cranelift; this note is pre-positioned for the follow-on.
+Each full run gets its own results directory and reports the path. Results contain raw CSVs with fixture digest and RNG provenance, the fail-closed integrity check, an exact terminal replay receipt, and a generated Markdown report. The verification gate rejects missing, duplicate, nonfinite or mismatched rows.
+
+See [methodology](docs/methodology.md) for the distinctions between arithmetic conformance, statistical checks and throughput.
 
 ## License
 
-Dual-licensed under MIT OR Apache-2.0.
+MIT OR Apache-2.0.

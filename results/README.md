@@ -1,21 +1,5 @@
-# kloeden benchmark results
+# Run artifacts
 
-This directory holds the raw CSV rows produced by `scripts/run-bench.sh` (gitignored) and the documented methodology for the host machine.
+The runner creates a new `run.*` directory for every execution and rejects pre-existing CSVs in an explicitly selected output directory. Each CSV binds its rows to the shared fixture digest and declares RNG provenance. The generated `results.md` and `replay.json` belong to that particular run.
 
-## Host
-
-Populated by `scripts/run-bench.sh` on every run (prints gcc, clang, rustc, kernel, CPU governor, turbo state, host CPU flags).
-
-## Methodology
-
-See [`../docs/methodology.md`](../docs/methodology.md).
-
-## Reading a CSV row
-
-Columns (see `collate.py` for source of truth):
-
-```
-impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr
-```
-
-One row per `(impl, width, scheme, process, payoff)` cell per run.
+See [methodology](../docs/methodology.md) for the verification scope.

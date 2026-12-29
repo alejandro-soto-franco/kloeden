@@ -29,7 +29,9 @@ DeltaEstimate gbm_digital_naive_pathwise(
 // Hand-rolled Bismut-Elworthy-Li constant-flow weight for GBM digital.
 // Per path: delta_sample = f(X_T) * W_T / (T * sigma * S_0)
 // where W_T = sum_n dW_n is the terminal Brownian value.
-// Unbiased for any bounded payoff including digitals.
+// Exact GBM terminal X_T = x0 exp((mu - sigma^2/2) T + sigma W_T).
+// The score is unbiased for this exact model, not an Euler-discretized payoff.
+// Assumes n_paths >= 2, n_steps > 0, positive x0, dt and sigma.
 DeltaEstimate gbm_digital_bel_lr(
     const double* dw,
     double x0,

@@ -1,94 +1,98 @@
 #!/usr/bin/env python3
-"""Cross-language integrity checks.
-
-Table A (payoff=none): all impls' mc_mean must agree within 4 * (max stderr).
-Table C (payoff starts with digital_):
-  - digital_naive: mean must be exactly 0.
-  - digital_bel: mean must be within 4*stderr of ANALYTIC_DELTA.
-
-Exits 0 on pass, 1 on fail with a list of offending cells.
-"""
+"""Fail-closed integrity gate for one complete, freshly generated benchmark run."""
 from __future__ import annotations
-
+import argparse
 import csv
-import sys
-from collections import defaultdict
+import math
 from pathlib import Path
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "results"
-
+SCHEMES = ("euler", "milstein", "taylor15")
 TOL_STDERRS = 4.0
-ANALYTIC_DELTA = 0.019724
+SHARED = ("cpp-strict", "cpp-fast", "rust-hand-rolled")
+EXPECTED = {(i, s, "none") for i in SHARED for s in SCHEMES}
+EXPECTED |= {("elworthy", s, "none") for s in SCHEMES[:2]}
+EXPECTED |= {(i, "exact", p) for i in ("cpp-strict", "rust-hand-rolled") for p in ("digital_naive", "digital_bel")}
+EXPECTED |= {("elworthy", "exact", "digital_bel")}
 
+def validate(directory: Path, meta: dict) -> dict:
+    rows = {}
+    for path in sorted(directory.glob("*.csv")):
+        with path.open() as f:
+            for r in csv.DictReader(f):
+                key = (r["impl"], r["scheme"], r["payoff"])
+                if key in rows or key not in EXPECTED:
+                    raise ValueError(f"duplicate or unexpected row {key}")
+                if r["width"] != "scalar" or r["process"] != "gbm":
+                    raise ValueError(f"unexpected width/process {key}")
+                if (int(r["n_paths"]), int(r["n_steps"])) != (meta["n_paths"], meta["n_steps"]):
+                    raise ValueError(f"fixture dimensions differ {key}")
+                if r["fixture_sha256"] != meta["sha256"]:
+                    raise ValueError(f"fixture hash differs {key}")
+                rng = "independent-elworthy" if key[0] == "elworthy" and key[-1] == "none" else "shared"
+                if r["rng"] != rng:
+                    raise ValueError(f"RNG provenance disagrees {key}")
+                nums = [float(r[k]) for k in ("mc_mean","mc_stderr","ns_per_path_step","paths_per_s")]
+                if not all(math.isfinite(x) for x in nums) or nums[1] < 0:
+                    raise ValueError(f"nonfinite metric or negative SE {key}")
+                if r["payoff"] == "none":
+                    if nums[2] <= 0 or nums[3] <= 0 or not math.isclose(nums[2]*nums[3], 1e9, rel_tol=1e-10):
+                        raise ValueError(f"invalid throughput {key}")
+                elif nums[2:] != [-1.0, -1.0]:
+                    raise ValueError(f"digital row must not claim timing {key}")
+                rows[key] = nums[:2]
+    missing = EXPECTED - rows.keys()
+    if missing:
+        raise ValueError(f"missing rows: {sorted(missing)}")
+    # These are common-input implementations, so MC uncertainty is irrelevant.
+    for s in SCHEMES:
+        a = rows[("cpp-strict",s,"none")]
+        b = rows[("rust-hand-rolled",s,"none")]
+        c = rows[("cpp-fast",s,"none")]
+        for name, other in [("Rust",b), ("fast-math",c)]:
+            if not all(math.isclose(x,y,rel_tol=1e-10,abs_tol=1e-12) for x,y in zip(a,other)):
+                raise ValueError(f"shared-fixture discrepancy {s}: {name} {a} vs {other}")
+    # Independently generated JIT paths: compare statistical estimates only.
+    for s in SCHEMES[:2]:
+        a = rows[("cpp-strict",s,"none")]
+        b = rows[("elworthy",s,"none")]
+        if abs(a[0]-b[0]) > TOL_STDERRS*math.hypot(a[1],b[1]):
+            raise ValueError(f"independent RNG means disagree {s}: {a} vs {b}")
+    t, x0 = meta["t"],meta["x0"]
+    if not (math.isfinite(t) and t>0 and math.isfinite(x0) and x0>0):
+        raise ValueError("invalid fixture horizon or x0")
+    d2 = (0.05-0.5*0.2**2)*math.sqrt(t)/0.2
+    analytic=math.exp(-0.5*d2*d2)/(math.sqrt(2*math.pi)*x0*0.2*math.sqrt(t))
+    bel_ref=rows[("cpp-strict","exact","digital_bel")]
+    for key,(mean,se) in rows.items():
+        if key[-1]=="digital_naive" and (mean,se)!=(0.0,0.0):
+            raise ValueError(f"naive pathwise nonzero {key}")
+        if key[-1]=="digital_bel":
+            if abs(mean-analytic)>TOL_STDERRS*se:
+                raise ValueError(f"exact GBM BEL estimate outside finite statistical control {key}")
+            # Elworthy uses a different standard-error normalization; means must
+            # agree numerically on shared terminals, not necessarily bitwise.
+            if not math.isclose(mean,bel_ref[0],rel_tol=1e-12,abs_tol=1e-14):
+                raise ValueError(f"common-input BEL mean differs {key}")
+    return {"rows":len(rows),"analytic_delta":analytic,"fixture_sha256":meta["sha256"]}
 
 def main() -> int:
-    rows: list[dict[str, str]] = []
-    for csv_path in sorted(RESULTS.glob("*.csv")):
-        with csv_path.open() as f:
-            rows.extend(csv.DictReader(f))
-
-    if not rows:
-        print("verify: no CSV rows in results/", file=sys.stderr)
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--results",type=Path,default=ROOT/"results")
+    parser.add_argument("--fixture",type=Path,default=ROOT/"fixtures")
+    args=parser.parse_args()
+    try:
+        meta=tomllib.loads((args.fixture/"brownian_increments.meta").read_text())
+        import hashlib
+        digest=hashlib.sha256((args.fixture/"brownian_increments.bin").read_bytes()).hexdigest()
+        if digest!=meta["sha256"]:
+            raise ValueError("fixture hash mismatch")
+        print("verify: OK",validate(args.results,meta))
+    except (OSError, ValueError, KeyError) as error:
+        print(f"verify: FAIL: {error}")
         return 1
-
-    fails: list[str] = []
-
-    # Table A cross-impl check.
-    by_cell_a: dict[tuple[str, str, str, str], list[dict[str, str]]] = defaultdict(list)
-    for r in rows:
-        if r["payoff"] != "none":
-            continue
-        key = (r["scheme"], r["process"], r["width"], r["payoff"])
-        by_cell_a[key].append(r)
-
-    for key, impls in sorted(by_cell_a.items()):
-        if len(impls) < 2:
-            continue
-        means = [(r["impl"], float(r["mc_mean"]), float(r["mc_stderr"])) for r in impls]
-        for i in range(len(means)):
-            for j in range(i + 1, len(means)):
-                a_impl, a_mean, a_se = means[i]
-                b_impl, b_mean, b_se = means[j]
-                tol = TOL_STDERRS * max(a_se, b_se)
-                diff = abs(a_mean - b_mean)
-                if diff > tol:
-                    fails.append(
-                        f"[A] {key} {a_impl} vs {b_impl}: |{a_mean} - {b_mean}| = {diff} > {tol}"
-                    )
-
-    # Table C per-row checks.
-    table_c_rows = 0
-    for r in rows:
-        payoff = r["payoff"]
-        if not payoff.startswith("digital_"):
-            continue
-        table_c_rows += 1
-        impl = r["impl"]
-        mean = float(r["mc_mean"])
-        stderr = float(r["mc_stderr"])
-        if payoff == "digital_naive":
-            if mean != 0.0:
-                fails.append(f"[C] {impl} digital_naive: mean={mean} expected 0")
-        elif payoff == "digital_bel":
-            diff = abs(mean - ANALYTIC_DELTA)
-            tol = TOL_STDERRS * stderr
-            if diff > tol:
-                fails.append(
-                    f"[C] {impl} digital_bel: |{mean} - {ANALYTIC_DELTA}| = {diff} > {tol} (stderr={stderr})"
-                )
-
-    if fails:
-        print("verify: FAIL", file=sys.stderr)
-        for f in fails:
-            print("  " + f, file=sys.stderr)
-        return 1
-
-    n_cells_a = len(by_cell_a)
-    n_rows_a = sum(len(v) for v in by_cell_a.values())
-    print(f"verify: OK (Table A: {n_cells_a} cells, {n_rows_a} rows; Table C: {table_c_rows} rows)")
     return 0
 
-
-if __name__ == "__main__":
+if __name__=="__main__":
     raise SystemExit(main())

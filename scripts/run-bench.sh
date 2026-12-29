@@ -5,8 +5,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
-RESULTS_DIR="${RESULTS_DIR:-$ROOT/results}"
-FIXTURES_DIR="${FIXTURES_DIR:-$ROOT/fixtures}"
+RESULTS_DIR="${RESULTS_DIR:-$(mktemp -d "$ROOT/results/run.XXXXXXXX")}"
+mkdir -p "$RESULTS_DIR"
+RESULTS_DIR="$(realpath "$RESULTS_DIR")"
+if compgen -G "$RESULTS_DIR/*.csv" >/dev/null; then
+    echo "results directory already contains CSVs; choose a new run directory" >&2; exit 2
+fi
+export KLOEDEN_RESULTS_DIR="$RESULTS_DIR"
+FIXTURES_DIR="$ROOT/fixtures"
+export KLOEDEN_FIXTURES_DIR="$FIXTURES_DIR"
 CORE="${CORE:-2}"
 
 log() { printf '[run-bench] %s\n' "$*"; }
@@ -21,8 +28,8 @@ fi
 SCHEMES=(euler milstein taylor15)
 CPP_TARGETS=(strict fast)
 RUST_BENCHES=(
-    pathwise_euler_gbm_scalar pathwise_milstein_gbm_scalar pathwise_taylor15_gbm_scalar
-    elworthy_euler_gbm_scalar elworthy_milstein_gbm_scalar
+    gbm_euler gbm_milstein gbm_taylor15
+    gbm_euler_elworthy gbm_milstein_elworthy
     gbm_digital_kernels
 )
 
@@ -31,12 +38,10 @@ log "step 1/5: gen-fixtures"
 ./scripts/gen-fixtures.sh
 
 # 2. Build C++ if needed.
-if [[ ! -d "$BUILD_DIR" ]]; then
-    log "step 2/5: cmake configure"
-    cmake -S cpp -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
-fi
+log "step 2/5: cmake configure"
+cmake -S cpp -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
 log "step 2/5: cmake build"
-cmake --build "$BUILD_DIR" -j
+cmake --build "$BUILD_DIR" -j "${BUILD_JOBS:-4}"
 
 # 3. Run C++ benchmarks for each (scheme, target).
 for scheme in "${SCHEMES[@]}"; do
@@ -57,14 +62,14 @@ KLOEDEN_FIXTURES_DIR="$FIXTURES_DIR" KLOEDEN_RESULTS_DIR="$RESULTS_DIR" \
 for bench_name in "${RUST_BENCHES[@]}"; do
     log "step 4/5: rust ${bench_name}"
     KLOEDEN_RESULTS_DIR="$RESULTS_DIR" \
-        "${TASKSET[@]}" cargo bench --quiet --manifest-path rust/Cargo.toml -p kloeden-bench -- "$bench_name"
+        "${TASKSET[@]}" cargo bench --locked --quiet --manifest-path rust/Cargo.toml -p kloeden-bench --bench "$bench_name"
 done
 
 # 5. Collate + verify.
 log "step 5/5: collate"
-python3 scripts/collate.py
-
 log "step 5/5: verify"
-python3 scripts/verify.py
+python3 scripts/verify.py --results "$RESULTS_DIR" --fixture "$FIXTURES_DIR"
+./scripts/replay.sh > "$RESULTS_DIR/replay.json"
+python3 scripts/collate.py --results "$RESULTS_DIR" --fixture "$FIXTURES_DIR"
 
-log "done"
+log "done: $RESULTS_DIR"

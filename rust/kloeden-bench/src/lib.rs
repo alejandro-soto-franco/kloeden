@@ -1,18 +1,11 @@
-//! Shared loader for the Brownian-increment fixture buffer on the Rust bench side.
-//!
-//! Public API:
-//! - [`Meta`] mirrors the TOML sidecar.
-//! - [`load`] mmaps the .bin, reads the .meta, verifies sha256, returns a borrowed slice.
-//!
-//! The returned slice lives for the lifetime of the returned [`Fixture`]; the mmap
-//! is owned by the fixture and unmapped on drop.
+//! Checked, owned Brownian-increment fixtures. Timed kernels use one immutable
+//! decoded buffer, never a mutable file-backed mapping.
+pub mod schemes;
 
-use memmap2::Mmap;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -30,16 +23,12 @@ pub struct Meta {
 
 pub struct Fixture {
     pub meta: Meta,
-    mmap: Mmap,
+    dw: Vec<f64>,
 }
 
 impl Fixture {
-    /// Returns the raw increments as a slice of f64 of length n_paths * n_steps.
     pub fn dw(&self) -> &[f64] {
-        let n = (self.meta.n_paths * self.meta.n_steps) as usize;
-        let bytes: &[u8] = &self.mmap;
-        assert_eq!(bytes.len(), n * 8, "bin size mismatch vs meta");
-        unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f64, n) }
+        &self.dw
     }
 }
 
@@ -53,41 +42,88 @@ pub enum LoadError {
     Sha256Mismatch(String, String),
     #[error("size mismatch: bin={bin_len}, expected n_paths*n_steps*8={expected}")]
     SizeMismatch { bin_len: usize, expected: usize },
+    #[error("invalid fixture: {0}")]
+    Invalid(&'static str),
+}
+
+fn expected_bytes(meta: &Meta) -> Result<usize, LoadError> {
+    if meta.n_paths < 2 || meta.n_steps == 0 {
+        return Err(LoadError::Invalid("need at least two paths and one step"));
+    }
+    if ![meta.dt, meta.t, meta.x0]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+    {
+        return Err(LoadError::Invalid("nonpositive or nonfinite dt, t, x0"));
+    }
+    let covered = meta.dt * meta.n_steps as f64;
+    if !covered.is_finite() || (covered - meta.t).abs() > 8.0 * f64::EPSILON * meta.t {
+        return Err(LoadError::Invalid("inconsistent horizon"));
+    }
+    fixture_extent(meta.n_paths, meta.n_steps)
+        .ok_or(LoadError::Invalid("fixture byte extent overflows"))
+}
+
+/// Byte extent for an admissible path/step shape; finite allocation resources
+/// are a separate check performed by the loader/generator.
+pub fn fixture_extent(n_paths: u64, n_steps: u64) -> Option<usize> {
+    if n_paths < 2 || n_steps == 0 {
+        return None;
+    }
+    n_paths
+        .checked_mul(n_steps)
+        .and_then(|n| n.checked_mul(8))
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n <= isize::MAX as usize)
 }
 
 pub fn load(dir: impl AsRef<Path>) -> Result<Fixture, LoadError> {
     let dir = dir.as_ref();
-    let bin_path = dir.join("brownian_increments.bin");
-    let meta_path = dir.join("brownian_increments.meta");
-
-    let meta_text = std::fs::read_to_string(&meta_path)?;
-    let meta: Meta = toml::from_str(&meta_text)?;
-
-    let file = File::open(&bin_path)?;
-    let mmap = unsafe { Mmap::map(&file)? };
-
-    let expected = (meta.n_paths as usize) * (meta.n_steps as usize) * 8;
-    if mmap.len() != expected {
+    let meta: Meta = toml::from_str(&std::fs::read_to_string(
+        dir.join("brownian_increments.meta"),
+    )?)?;
+    let expected = expected_bytes(&meta)?;
+    let mut file = std::fs::File::open(dir.join("brownian_increments.bin"))?;
+    let actual = file.metadata()?.len();
+    if actual != expected as u64 {
         return Err(LoadError::SizeMismatch {
-            bin_len: mmap.len(),
+            bin_len: usize::try_from(actual).unwrap_or(usize::MAX),
             expected,
         });
     }
-
-    let mut hasher = Sha256::new();
-    hasher.update(&mmap[..]);
-    let computed = format!("{:x}", hasher.finalize());
+    let mut bin = Vec::new();
+    bin.try_reserve_exact(expected)
+        .map_err(|_| LoadError::Invalid("cannot allocate fixture"))?;
+    file.by_ref()
+        .take(expected as u64 + 1)
+        .read_to_end(&mut bin)?;
+    if bin.len() != expected {
+        return Err(LoadError::SizeMismatch {
+            bin_len: bin.len(),
+            expected,
+        });
+    }
+    let computed = format!("{:x}", Sha256::digest(&bin));
     if computed != meta.sha256 {
         return Err(LoadError::Sha256Mismatch(computed, meta.sha256.clone()));
     }
-
-    Ok(Fixture { meta, mmap })
+    let mut dw = Vec::new();
+    dw.try_reserve_exact(expected / 8)
+        .map_err(|_| LoadError::Invalid("cannot allocate decoded fixture"))?;
+    for bytes in bin.chunks_exact(8) {
+        let value = f64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+        if !value.is_finite() {
+            return Err(LoadError::Invalid("nonfinite increment"));
+        }
+        dw.push(value);
+    }
+    Ok(Fixture { meta, dw })
 }
 
-/// Resolve the fixtures directory relative to the workspace root.
 pub fn default_fixtures_dir() -> PathBuf {
-    // CARGO_MANIFEST_DIR points to rust/kloeden-bench at build time.
-    // Workspace root is two levels up from that.
+    if let Some(dir) = std::env::var_os("KLOEDEN_FIXTURES_DIR") {
+        return dir.into();
+    }
     let manifest = env!("CARGO_MANIFEST_DIR");
     PathBuf::from(manifest)
         .parent()
@@ -100,17 +136,32 @@ pub fn default_fixtures_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    #[test]
+    fn rejects_extent_and_time_errors() {
+        let mut meta = Meta {
+            seed: 1,
+            n_paths: 2,
+            n_steps: 4,
+            dt: 0.25,
+            t: 1.0,
+            x0: 100.0,
+            rng_family: "test".into(),
+            sha256: String::new(),
+        };
+        assert_eq!(expected_bytes(&meta).unwrap(), 64);
+        meta.n_paths = u64::MAX;
+        assert!(expected_bytes(&meta).is_err());
+        meta.n_paths = 2;
+        meta.dt = 0.2;
+        assert!(expected_bytes(&meta).is_err());
+        meta.dt = f64::NAN;
+        assert!(expected_bytes(&meta).is_err());
+    }
     #[test]
     fn fixture_loads_and_matches_meta() {
         let dir = default_fixtures_dir();
-        if !dir.join("brownian_increments.bin").exists() {
-            eprintln!("skipping: run ./scripts/gen-fixtures.sh first");
-            return;
-        }
-        let f = load(&dir).expect("load");
+        let f = load(&dir).expect("generate fixture with scripts/gen-fixtures.sh");
         assert_eq!(f.dw().len() as u64, f.meta.n_paths * f.meta.n_steps);
-        // First increment is finite.
-        assert!(f.dw()[0].is_finite());
+        assert!(f.dw().iter().all(|x| x.is_finite()));
     }
 }

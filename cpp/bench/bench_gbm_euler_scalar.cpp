@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <string>
 #include <vector>
@@ -96,12 +97,13 @@ void emit_csv() {
     fs::create_directories(results_dir());
     auto out = results_dir() / (std::string(KLOEDEN_IMPL_NAME) + "_euler_gbm_scalar.csv");
     std::ofstream f(out, std::ios::trunc);
-    f << "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr\n";
+    f << std::setprecision(17);
+    f << "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr,fixture_sha256,rng\n";
     // paths_per_s is actually path-steps/s (matches Google Benchmark's items_per_second semantics).
     f << KLOEDEN_IMPL_NAME << ",scalar,euler,gbm,none,"
       << m.n_paths << "," << m.n_steps << ","
       << ns_per_path_step << "," << path_steps_per_s << ","
-      << mean << "," << stderr_mean << "\n";
+      << mean << "," << stderr_mean << "," << m.sha256 << ",shared\n";
 }
 
 } // namespace

@@ -2,7 +2,7 @@
 //! single thread, reads the shared fixture. dZ-free form valid for GBM only.
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use kloeden_bench::{default_fixtures_dir, load};
+use kloeden_bench::{default_fixtures_dir, load, schemes::run_taylor15};
 use std::{fs, io::Write, path::PathBuf, time::Instant};
 
 fn results_dir() -> PathBuf {
@@ -19,44 +19,6 @@ fn results_dir() -> PathBuf {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_taylor15(
-    dw: &[f64],
-    x0: f64,
-    dt: f64,
-    n_paths: usize,
-    n_steps: usize,
-    mu: f64,
-    sigma: f64,
-    terminal: &mut [f64],
-) {
-    let sigma_sq = sigma * sigma;
-    let sigma_cu = sigma_sq * sigma;
-    let half_sigma_sq = 0.5 * sigma_sq;
-    let half_mu_sq_dt_sq = 0.5 * mu * mu * dt * dt;
-    let mu_sigma_dt = mu * sigma * dt;
-    let sigma_cu_over_6 = sigma_cu / 6.0;
-    let half_sigma_cu_dt = 0.5 * sigma_cu * dt;
-
-    for i in 0..n_paths {
-        let mut x = x0;
-        let row = &dw[i * n_steps..(i + 1) * n_steps];
-        for s in 0..n_steps {
-            let dw_s = row[s];
-            let dw_sq = dw_s * dw_s;
-            let dw_cu = dw_sq * dw_s;
-            x += mu * x * dt
-                + sigma * x * dw_s
-                + half_sigma_sq * x * (dw_sq - dt)
-                + half_mu_sq_dt_sq * x
-                + mu_sigma_dt * x * dw_s
-                + sigma_cu_over_6 * x * dw_cu
-                - half_sigma_cu_dt * x * dw_s;
-        }
-        terminal[i] = x;
-    }
-}
-
 fn bench(c: &mut Criterion) {
     let fx = load(default_fixtures_dir()).expect("fixture load");
     let m = fx.meta.clone();
@@ -64,7 +26,7 @@ fn bench(c: &mut Criterion) {
     let sigma = 0.2_f64;
     let mut terminal = vec![0.0_f64; m.n_paths as usize];
 
-    c.bench_function("pathwise_taylor15_gbm_scalar", |b| {
+    c.bench_function("rust_hand_rolled_taylor15_gbm_scalar", |b| {
         b.iter(|| {
             run_taylor15(
                 black_box(fx.dw()),
@@ -118,13 +80,13 @@ fn bench(c: &mut Criterion) {
 
     let out = results_dir();
     fs::create_dir_all(&out).expect("mkdir results");
-    let path = out.join("pathwise_taylor15_gbm_scalar.csv");
+    let path = out.join("rust-hand-rolled_taylor15_gbm_scalar.csv");
     let mut f = fs::File::create(&path).expect("create csv");
-    writeln!(f, "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr").unwrap();
+    writeln!(f, "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr,fixture_sha256,rng").unwrap();
     writeln!(
         f,
-        "pathwise,scalar,taylor15,gbm,none,{},{},{},{},{},{}",
-        m.n_paths, m.n_steps, ns_per_path_step, path_steps_per_s, mean, stderr
+        "rust-hand-rolled,scalar,taylor15,gbm,none,{},{},{},{},{},{},{},shared",
+        m.n_paths, m.n_steps, ns_per_path_step, path_steps_per_s, mean, stderr, m.sha256
     )
     .unwrap();
 }

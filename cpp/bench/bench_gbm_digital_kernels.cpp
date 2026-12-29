@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <string>
 
@@ -39,10 +40,11 @@ void write_csv(const std::string& payoff, const kloeden::DeltaEstimate& est) {
     fs::create_directories(results_dir());
     auto out = results_dir() / ("cpp-strict_" + payoff + "_gbm_scalar.csv");
     std::ofstream f(out, std::ios::trunc);
-    f << "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr\n";
-    f << "cpp-strict,scalar,euler,gbm," << payoff << ","
+    f << std::setprecision(17);
+    f << "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr,fixture_sha256,rng\n";
+    f << "cpp-strict,scalar,exact,gbm," << payoff << ","
       << m.n_paths << "," << m.n_steps << ",-1,-1,"
-      << est.mean << "," << est.stderr << "\n";
+      << est.mean << "," << est.stderr << "," << m.sha256 << ",shared\n";
 }
 
 } // namespace

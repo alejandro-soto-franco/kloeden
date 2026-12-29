@@ -103,11 +103,11 @@ fn bench(c: &mut Criterion) {
     fs::create_dir_all(&out).expect("mkdir results");
     let path = out.join("elworthy_milstein_gbm_scalar.csv");
     let mut f = fs::File::create(&path).expect("create csv");
-    writeln!(f, "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr").unwrap();
+    writeln!(f, "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr,fixture_sha256,rng").unwrap();
     writeln!(
         f,
-        "elworthy,scalar,milstein,gbm,none,{},{},{},{},{},{}",
-        m.n_paths, m.n_steps, ns_per_path_step, path_steps_per_s, est.mean, est.stderr
+        "elworthy,scalar,milstein,gbm,none,{},{},{},{},{},{},{},independent-elworthy",
+        m.n_paths, m.n_steps, ns_per_path_step, path_steps_per_s, est.mean, est.stderr, m.sha256
     )
     .unwrap();
 }

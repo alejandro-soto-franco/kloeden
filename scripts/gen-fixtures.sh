@@ -12,7 +12,7 @@ X0="${X0:-100.0}"
 
 echo "[gen-fixtures] seed=$SEED n_paths=$N_PATHS n_steps=$N_STEPS t=$T x0=$X0"
 
-cargo run --quiet --release \
+cargo run --locked --quiet --release \
     --manifest-path rust/Cargo.toml \
     -p kloeden-buffer-gen -- \
     --seed "$SEED" \

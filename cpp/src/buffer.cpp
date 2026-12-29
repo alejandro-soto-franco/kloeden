@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #include "kloeden/buffer.hpp"
 
-#include <fcntl.h>
 #include <openssl/sha.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-#include <cstring>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <vector>
+#include <unordered_set>
 #include <format>
 #include <fstream>
 #include <sstream>
@@ -30,6 +30,23 @@ std::string strip_quotes(std::string s) {
     return s;
 }
 
+std::uint64_t parse_u64(const std::string& text) {
+    if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos) {
+        throw std::runtime_error("invalid unsigned metadata value");
+    }
+    std::size_t pos = 0;
+    const auto value = std::stoull(text, &pos);
+    if (pos != text.size()) throw std::runtime_error("invalid unsigned metadata value");
+    return value;
+}
+
+double parse_f64(const std::string& text) {
+    std::size_t pos = 0;
+    const auto value = std::stod(text, &pos);
+    if (pos != text.size()) throw std::runtime_error("invalid float metadata value");
+    return value;
+}
+
 // Minimal TOML-subset parser: one `key = value` per line, strings in quotes,
 // numbers as-is. Enough for the flat Meta schema.
 Meta parse_meta(const std::filesystem::path& path) {
@@ -37,19 +54,24 @@ Meta parse_meta(const std::filesystem::path& path) {
     if (!in) throw std::runtime_error(std::format("cannot open {}", path.string()));
     Meta m{};
     std::string line;
+    std::unordered_set<std::string> seen;
     while (std::getline(in, line)) {
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         auto key = trim(line.substr(0, eq));
         auto val = trim(line.substr(eq + 1));
-        if (key == "seed") m.seed = std::stoull(val);
-        else if (key == "n_paths") m.n_paths = std::stoull(val);
-        else if (key == "n_steps") m.n_steps = std::stoull(val);
-        else if (key == "dt") m.dt = std::stod(val);
-        else if (key == "t") m.t = std::stod(val);
-        else if (key == "x0") m.x0 = std::stod(val);
+        if (!seen.insert(key).second) throw std::runtime_error("duplicate metadata key");
+        if (key == "seed") m.seed = parse_u64(val);
+        else if (key == "n_paths") m.n_paths = parse_u64(val);
+        else if (key == "n_steps") m.n_steps = parse_u64(val);
+        else if (key == "dt") m.dt = parse_f64(val);
+        else if (key == "t") m.t = parse_f64(val);
+        else if (key == "x0") m.x0 = parse_f64(val);
         else if (key == "rng_family") m.rng_family = strip_quotes(val);
         else if (key == "sha256") m.sha256 = strip_quotes(val);
+    }
+    for (const auto* key : {"seed", "n_paths", "n_steps", "dt", "t", "x0", "rng_family", "sha256"}) {
+        if (!seen.contains(key)) throw std::runtime_error("missing metadata key");
     }
     return m;
 }
@@ -67,68 +89,49 @@ std::string hex_sha256(const unsigned char* data, std::size_t len) {
 
 } // namespace
 
-Fixture::Fixture(Meta meta, const double* ptr, std::size_t n_elems, int fd, void* mapped, std::size_t bytes)
-    : meta_(std::move(meta)), ptr_(ptr), n_elems_(n_elems), fd_(fd), mapped_(mapped), bytes_(bytes) {}
-
-Fixture::Fixture(Fixture&& other) noexcept
-    : meta_(std::move(other.meta_)), ptr_(other.ptr_), n_elems_(other.n_elems_),
-      fd_(other.fd_), mapped_(other.mapped_), bytes_(other.bytes_) {
-    other.ptr_ = nullptr;
-    other.n_elems_ = 0;
-    other.fd_ = -1;
-    other.mapped_ = nullptr;
-    other.bytes_ = 0;
-}
-
-Fixture& Fixture::operator=(Fixture&& other) noexcept {
-    if (this != &other) {
-        this->~Fixture();
-        new (this) Fixture(std::move(other));
-    }
-    return *this;
-}
-
-Fixture::~Fixture() {
-    if (mapped_ && bytes_) munmap(mapped_, bytes_);
-    if (fd_ >= 0) close(fd_);
-}
-
 Fixture load_fixture(const std::filesystem::path& dir) {
-    auto bin_path = dir / "brownian_increments.bin";
-    auto meta_path = dir / "brownian_increments.meta";
-
-    auto meta = parse_meta(meta_path);
-
-    int fd = ::open(bin_path.c_str(), O_RDONLY);
-    if (fd < 0) throw std::runtime_error(std::format("open {}: {}", bin_path.string(), std::strerror(errno)));
-
-    struct stat st{};
-    if (fstat(fd, &st) != 0) {
-        ::close(fd);
-        throw std::runtime_error(std::format("fstat {}: {}", bin_path.string(), std::strerror(errno)));
+    auto meta = parse_meta(dir / "brownian_increments.meta");
+    static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
+    if (meta.n_paths < 2 || meta.n_steps == 0
+        || !(std::isfinite(meta.dt) && meta.dt > 0.0
+             && std::isfinite(meta.t) && meta.t > 0.0
+             && std::isfinite(meta.x0) && meta.x0 > 0.0)) {
+        throw std::runtime_error("invalid fixture dimensions or scalars");
     }
-
-    std::size_t expected = meta.n_paths * meta.n_steps * sizeof(double);
-    if (static_cast<std::size_t>(st.st_size) != expected) {
-        ::close(fd);
-        throw std::runtime_error(std::format("size mismatch: bin={}, expected={}", st.st_size, expected));
+    const auto covered = meta.dt * static_cast<double>(meta.n_steps);
+    if (!std::isfinite(covered) ||
+        std::abs(covered - meta.t) > 8 * std::numeric_limits<double>::epsilon() * meta.t) {
+        throw std::runtime_error("inconsistent fixture horizon");
     }
-
-    void* mapped = mmap(nullptr, expected, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (mapped == MAP_FAILED) {
-        ::close(fd);
-        throw std::runtime_error(std::format("mmap {}: {}", bin_path.string(), std::strerror(errno)));
+    constexpr auto limit = static_cast<std::uint64_t>(std::numeric_limits<std::ptrdiff_t>::max());
+    if (meta.n_paths > limit / 8 / meta.n_steps) {
+        throw std::runtime_error("fixture byte extent overflows");
     }
-
-    auto computed = hex_sha256(static_cast<const unsigned char*>(mapped), expected);
-    if (computed != meta.sha256) {
-        munmap(mapped, expected);
-        ::close(fd);
-        throw std::runtime_error(std::format("sha256 mismatch: computed={}, meta={}", computed, meta.sha256));
+    const auto n = static_cast<std::size_t>(meta.n_paths * meta.n_steps);
+    const auto expected = n * 8;
+    const auto path = dir / "brownian_increments.bin";
+    if (std::filesystem::file_size(path) != expected) {
+        throw std::runtime_error("fixture byte extent mismatch");
     }
-
-    std::size_t n_elems = meta.n_paths * meta.n_steps;
-    return Fixture(std::move(meta), static_cast<const double*>(mapped), n_elems, fd, mapped, expected);
+    std::ifstream in(path, std::ios::binary);
+    std::vector<unsigned char> bytes(expected);
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(expected))
+        || in.peek() != std::char_traits<char>::eof()) {
+        throw std::runtime_error("fixture changed or truncated during read");
+    }
+    if (hex_sha256(bytes.data(), bytes.size()) != meta.sha256) {
+        throw std::runtime_error("fixture SHA-256 mismatch");
+    }
+    std::vector<double> values;
+    values.reserve(n);
+    for (std::size_t i = 0; i < expected; i += 8) {
+        std::uint64_t word = 0;
+        for (unsigned j = 0; j < 8; ++j) word |= static_cast<std::uint64_t>(bytes[i+j]) << (8*j);
+        const auto x = std::bit_cast<double>(word);
+        if (!std::isfinite(x)) throw std::runtime_error("nonfinite Brownian increment");
+        values.push_back(x);
+    }
+    return Fixture(std::move(meta), std::move(values));
 }
 
 } // namespace kloeden

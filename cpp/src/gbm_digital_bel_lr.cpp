@@ -23,14 +23,13 @@ DeltaEstimate gbm_digital_bel_lr(
     double sum = 0.0;
     double sum_sq = 0.0;
     for (std::size_t i = 0; i < n_paths; ++i) {
-        double x = x0;
         double w_total = 0.0;
         const double* row = dw + i * n_steps;
         for (std::size_t s = 0; s < n_steps; ++s) {
             const double dw_s = row[s];
             w_total += dw_s;
-            x += mu * x * dt + sigma * x * dw_s;
         }
+        const double x = x0 * std::exp((mu - 0.5 * sigma * sigma) * horizon + sigma * w_total);
         const double f = (x > strike) ? 1.0 : 0.0;
         const double delta_sample = f * w_total * bel_scale;
         sum += delta_sample;
@@ -38,7 +37,7 @@ DeltaEstimate gbm_digital_bel_lr(
     }
     const double n = static_cast<double>(n_paths);
     const double mean = sum / n;
-    const double var = (sum_sq / n) - mean * mean;
+    const double var = (sum_sq - n * mean * mean) / (n - 1.0);
     const double stderr_mean = std::sqrt(std::max(0.0, var) / n);
     return DeltaEstimate{mean, stderr_mean, n_paths};
 }

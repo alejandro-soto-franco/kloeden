@@ -9,6 +9,9 @@ Table A rows have payoff="none". Table C rows have payoff starting with
 """
 from __future__ import annotations
 
+import argparse
+import math
+import tomllib
 import csv
 import sys
 from collections import defaultdict
@@ -18,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 DOCS = ROOT / "docs"
 
-ANALYTIC_DELTA = 0.019724
+ANALYTIC_DELTA = None
 
 
 def fmt_throughput(paths_per_s: float) -> str:
@@ -38,8 +41,16 @@ def fmt_bias(mean: float) -> str:
 
 
 def main() -> int:
+    global ANALYTIC_DELTA
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--results",type=Path,default=RESULTS)
+    parser.add_argument("--fixture",type=Path,default=ROOT/"fixtures")
+    args=parser.parse_args()
+    meta=tomllib.loads((args.fixture/"brownian_increments.meta").read_text())
+    d2=(0.05-0.5*0.2**2)*math.sqrt(meta["t"])/0.2
+    ANALYTIC_DELTA=math.exp(-0.5*d2*d2)/(math.sqrt(2*math.pi)*meta["x0"]*0.2*math.sqrt(meta["t"]))
     rows: list[dict[str, str]] = []
-    for csv_path in sorted(RESULTS.glob("*.csv")):
+    for csv_path in sorted(args.results.glob("*.csv")):
         with csv_path.open() as f:
             rows.extend(csv.DictReader(f))
 
@@ -90,7 +101,7 @@ def main() -> int:
 
     lines.append("### Correctness block (Table A)")
     lines.append("")
-    lines.append("Sample mean and stderr of the terminal value. All impls run on the same Brownian-increment fixture so terminal means must agree within 4 stderrs (enforced by `scripts/verify.py`).")
+    lines.append("Sample mean and stderr of the terminal value. C++ and hand-written Rust use the same increments; Elworthy generates independent paths and includes RNG cost. Common-input replay is checked separately.")
     lines.append("")
     lines.append(header)
     lines.append(sep)
@@ -109,7 +120,7 @@ def main() -> int:
     if table_c:
         lines.append(f"## Table C: digital-delta correctness (GBM, K = S_0, analytic Δ = {ANALYTIC_DELTA:.6f})")
         lines.append("")
-        lines.append("Naive pathwise-diff returns 0 per path (Dirac in `f'`); BEL constant-flow weight delivers unbiased estimates within 4σ of analytic. The `elworthy` row uses `elworthy_rt::from_paths::bel_delta_constant_flow_from_paths` — an off-the-shelf estimator that produces bitwise-identical output to the hand-rolled row because both compute the same arithmetic on the same paths.")
+        lines.append("Naive pathwise differentiation gives zero. The exact GBM score is unbiased; empirical estimates are checked against the analytic delta. Elworthy and hand-written implementations use the same exact terminals and Brownian sums; means agree numerically.")
         lines.append("")
         lines.append("| payoff | impl | Δ estimate | bias vs analytic |")
         lines.append("|---|---|---|---|")
@@ -121,7 +132,7 @@ def main() -> int:
         lines.append("")
 
     DOCS.mkdir(exist_ok=True)
-    out = DOCS / "results.md"
+    out = args.results / "results.md"
     out.write_text("\n".join(lines))
     print(f"collate: wrote {out}")
     return 0

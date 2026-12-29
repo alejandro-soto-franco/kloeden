@@ -1,10 +1,10 @@
 //! Digital-delta correctness, three rows:
-//! - `pathwise × digital_naive`  : naive pathwise-diff, returns 0 per path (Dirac f')
+//! - `rust-hand-rolled × digital_naive`  : naive pathwise-diff, returns 0 per path (Dirac f')
 //! - `rust-hand-rolled × digital_bel`  : hand-coded constant-flow BEL weight in Rust
-//! - `elworthy × digital_bel`  : elworthy-rt 0.1.3's `bel_delta_constant_flow_from_paths`
+//! - `elworthy × digital_bel`  : elworthy-rt 0.1.4's `bel_delta_constant_flow_from_paths`
 //!
 //! All three read the same shared Brownian buffer. The two BEL rows integrate
-//! identical paths so their mean + stderr match bit-for-bit, demonstrating that
+//! the same exact GBM terminals and Brownian sums; means agree numerically, demonstrating that
 //! the off-the-shelf `elworthy` estimator and a hand-rolled implementation
 //! compute the same arithmetic on digital-delta GBM.
 
@@ -27,16 +27,24 @@ fn results_dir() -> PathBuf {
     }
 }
 
-fn write_csv(impl_name: &str, payoff: &str, n_paths: u64, n_steps: u64, mean: f64, stderr: f64) {
+fn write_csv(
+    impl_name: &str,
+    payoff: &str,
+    n_paths: u64,
+    n_steps: u64,
+    mean: f64,
+    stderr: f64,
+    fixture_sha: &str,
+) {
     let out = results_dir();
     fs::create_dir_all(&out).expect("mkdir results");
     let path = out.join(format!("{}_{}_gbm_scalar.csv", impl_name, payoff));
     let mut f = fs::File::create(&path).expect("create csv");
-    writeln!(f, "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr").unwrap();
+    writeln!(f, "impl,width,scheme,process,payoff,n_paths,n_steps,ns_per_path_step,paths_per_s,mc_mean,mc_stderr,fixture_sha256,rng").unwrap();
     writeln!(
         f,
-        "{},scalar,euler,gbm,{},{},{},-1,-1,{},{}",
-        impl_name, payoff, n_paths, n_steps, mean, stderr
+        "{},scalar,exact,gbm,{},{},{},-1,-1,{},{},{},shared",
+        impl_name, payoff, n_paths, n_steps, mean, stderr, fixture_sha
     )
     .unwrap();
 }
@@ -63,14 +71,13 @@ fn bench(_c: &mut Criterion) {
     let mut terminal = Vec::with_capacity(n_paths);
     let mut w_total_vec = Vec::with_capacity(n_paths);
     for i in 0..n_paths {
-        let mut x = m.x0;
         let mut w_total = 0.0_f64;
         let row = &dw[i * n_steps..(i + 1) * n_steps];
         for s in 0..n_steps {
             let dw_s = row[s];
             w_total += dw_s;
-            x += mu * x * m.dt + sigma * x * dw_s;
         }
+        let x = m.x0 * ((mu - 0.5 * sigma * sigma) * horizon + sigma * w_total).exp();
         // naive pathwise: f'(X_T) = 0 a.e.
         let naive_sample = 0.0_f64 * (x / m.x0);
         naive_sum += naive_sample;
@@ -88,19 +95,20 @@ fn bench(_c: &mut Criterion) {
 
     let n = n_paths as f64;
     let naive_mean = naive_sum / n;
-    let naive_var = (naive_sum_sq / n) - naive_mean * naive_mean;
+    let naive_var = (naive_sum_sq - n * naive_mean * naive_mean) / (n - 1.0);
     let naive_stderr = (naive_var.max(0.0) / n).sqrt();
     write_csv(
-        "pathwise",
+        "rust-hand-rolled",
         "digital_naive",
         m.n_paths,
         m.n_steps,
         naive_mean,
         naive_stderr,
+        &m.sha256,
     );
 
     let bel_mean = bel_sum / n;
-    let bel_var = (bel_sum_sq / n) - bel_mean * bel_mean;
+    let bel_var = (bel_sum_sq - n * bel_mean * bel_mean) / (n - 1.0);
     let bel_stderr = (bel_var.max(0.0) / n).sqrt();
     write_csv(
         "rust-hand-rolled",
@@ -109,9 +117,10 @@ fn bench(_c: &mut Criterion) {
         m.n_steps,
         bel_mean,
         bel_stderr,
+        &m.sha256,
     );
 
-    // elworthy-rt 0.1.3 `bel_delta_constant_flow_from_paths`: off-the-shelf
+    // elworthy-rt 0.1.4 `bel_delta_constant_flow_from_paths`: off-the-shelf
     // BEL estimator for externally-generated paths. `sigma_at_x0` for GBM
     // is sigma * S_0. Pass a hard digital closure.
     let pd = bel_delta_constant_flow_from_paths(
@@ -128,10 +137,11 @@ fn bench(_c: &mut Criterion) {
         m.n_steps,
         pd.delta.mean,
         pd.delta.stderr,
+        &m.sha256,
     );
 
     eprintln!(
-        "pathwise digital_naive:         mean={} stderr={}",
+        "rust-hand-rolled digital_naive:         mean={} stderr={}",
         naive_mean, naive_stderr
     );
     eprintln!(

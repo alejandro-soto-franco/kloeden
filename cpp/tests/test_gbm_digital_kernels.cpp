@@ -18,7 +18,10 @@ std::filesystem::path fixtures_dir() {
 // d_2 = (mu - sigma^2/2) * sqrt(T) / sigma = 0.15
 // n(d_2) = 0.39447
 // Delta = n(d_2) / (S_0 * sigma * sqrt(T)) = 0.019724
-constexpr double ANALYTIC_DELTA = 0.019724;
+double analytic_delta(double x0, double t) {
+    const double d2 = (0.05 - 0.5*0.2*0.2)*std::sqrt(t)/0.2;
+    return std::exp(-0.5*d2*d2)/(std::sqrt(2*std::acos(-1.0))*x0*0.2*std::sqrt(t));
+}
 
 } // namespace
 
@@ -38,8 +41,19 @@ TEST(GbmDigitalBelLr, MatchesAnalyticWithin4Sigma) {
     kloeden::GBM p{.mu = 0.05, .sigma = 0.2};
     auto est = kloeden::gbm_digital_bel_lr(
         fx.dw().data(), m.x0, m.dt, m.x0, m.n_paths, m.n_steps, p);
-    const double diff = std::fabs(est.mean - ANALYTIC_DELTA);
+    const double analytic = analytic_delta(m.x0,m.t);
+    const double diff = std::fabs(est.mean - analytic);
     EXPECT_LE(diff, 4.0 * est.stderr)
-        << "mean=" << est.mean << " analytic=" << ANALYTIC_DELTA
+        << "mean=" << est.mean << " analytic=" << analytic
         << " stderr=" << est.stderr;
+}
+
+
+TEST(GbmDigitalBelLr, ExactNotEulerTerminal) {
+    // With T=1 and W=-0.2 the exact terminal is below X0, but Euler is above.
+    const double dw[] = {-0.2, 0.5};
+    const kloeden::GBM p{.mu=0.05, .sigma=0.2};
+    const auto estimate = kloeden::gbm_digital_bel_lr(dw,100.0,1.0,100.0,2,1,p);
+    EXPECT_NEAR(estimate.mean, 0.0125, 1e-15);
+    EXPECT_NEAR(estimate.stderr, 0.0125, 1e-15);
 }

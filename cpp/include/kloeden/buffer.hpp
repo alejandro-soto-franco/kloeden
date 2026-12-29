@@ -7,6 +7,8 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
+#include <utility>
 
 namespace kloeden {
 
@@ -23,28 +25,19 @@ struct Meta {
 
 class Fixture {
 public:
-    Fixture(Meta meta, const double* ptr, std::size_t n_elems, int fd, void* mapped, std::size_t bytes);
-    ~Fixture();
-
-    Fixture(const Fixture&) = delete;
-    Fixture& operator=(const Fixture&) = delete;
-    Fixture(Fixture&& other) noexcept;
-    Fixture& operator=(Fixture&& other) noexcept;
+    Fixture(Meta meta, std::vector<double> values)
+        : meta_(std::move(meta)), values_(std::move(values)) {}
 
     const Meta& meta() const noexcept { return meta_; }
-    std::span<const double> dw() const noexcept { return {ptr_, n_elems_}; }
+    std::span<const double> dw() const noexcept { return values_; }
 
 private:
     Meta meta_;
-    const double* ptr_;
-    std::size_t n_elems_;
-    int fd_;
-    void* mapped_;
-    std::size_t bytes_;
+    std::vector<double> values_;
 };
 
 // Loads fixtures/brownian_increments.{bin,meta} from the given directory,
-// verifies sha256, and returns a Fixture owning the mmap.
+// verifies sha256, and returns a Fixture owning decoded immutable values.
 // Throws std::runtime_error on any mismatch.
 Fixture load_fixture(const std::filesystem::path& dir);
 

@@ -11,13 +11,12 @@ sha2 = { workspace = true }
 toml = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-memmap2 = "0.9"
-pathwise-core = "0.2"
-elworthy-rt = "0.1"
-elworthy-expr = "0.1"
-elworthy-codegen = "0.1"
+elworthy-rt = "=0.1.4"
+elworthy-expr = "=0.1.4"
+elworthy-codegen = "=0.1.4"
 
 [dev-dependencies]
+tarskian = "=0.1.0-alpha.1"
 criterion = { workspace = true }
 
 [[bench]]
