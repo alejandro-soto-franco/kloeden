@@ -1,0 +1,45 @@
+% pdflatex milstein.tex
+% pdftocairo -png -singlefile -r 300 milstein.pdf milstein
+\documentclass[12pt,tikz]{standalone}
+\usetikzlibrary{arrows.meta,calc}
+\definecolor{Blue}{HTML}{2F5D9E}
+\definecolor{Orange}{HTML}{BE5320}
+\definecolor{Teal}{HTML}{127970}
+\definecolor{Grid}{HTML}{DEE5EB}
+\begin{document}
+\begin{tikzpicture}[x=1pt,y=1pt,line cap=round,line join=round,
+  every node/.style={text=black,inner sep=1pt},
+  vec/.style={-{Stealth[length=6pt,width=5pt]},line width=1.6pt},
+  dot/.style={circle,draw=white,fill=black,line width=.8pt,inner sep=2.4pt}]
+\fill[white] (0,0) rectangle (320,235);
+\node[font=\large\bfseries] at (160,218) {One step of Milstein compared with Euler};
+% One step of length 1/4 with x = 1 and volatility 1/5.
+% For Z = dW / sqrt(dt), the correction is 0.005 (Z^2 - 1).
+\begin{scope}[shift={(44,46)},x=50pt,y=36pt]
+  \foreach \y in {-.5,0,.5,1,1.5,2,2.5}{
+    \draw[Grid] (0,{\y+.75})--(5,{\y+.75});
+    \draw (0,{\y+.75})--++(-3pt,0) node[left=3pt] {$\pgfmathprintnumber{\y}$};
+  }
+  \foreach \x in {-2,-1,0,1,2}{
+    \draw ({\x+2.5},0)--++(0,-3pt) node[below=3pt] {$\x$};
+  }
+  \draw (0,3.65)--(0,0)--(5,0);
+  \fill[Blue!12] plot[domain=-2.5:-1,samples=45]
+     ({\x+2.5},{.25+.5*\x*\x})--(0,.75)--cycle;
+  \fill[Blue!12] plot[domain=1:2.5,samples=45]
+     ({\x+2.5},{.25+.5*\x*\x})--(5,.75)--cycle;
+  \fill[Orange!24] plot[domain=-1:1,samples=45]
+     ({\x+2.5},{.25+.5*\x*\x})--cycle;
+  \draw[dashed,line width=.8pt] (0,.75)--(5,.75);
+  \draw[Blue,line width=1.7pt] plot[domain=-2.5:2.5,samples=90]
+     ({\x+2.5},{.25+.5*\x*\x});
+  \draw[Orange,line width=1.7pt] plot[domain=-1:1,samples=40]
+     ({\x+2.5},{.25+.5*\x*\x});
+  \foreach \x in {1.5,3.5} \fill (\x,.75) circle (2.3pt);
+  \node[fill=white] at (2.5,2.90) {$\frac{1}{2}\sigma^2\Delta t\,(Z^2-1)$};
+  \node[fill=white] at (2.5,2.22) {Milstein correction};
+\end{scope}
+\node at (169,12) {Standardised increment $Z=\Delta W/\sqrt{\Delta t}$};
+\node at (160,191) {Change from Euler (\% of initial value)};
+\end{tikzpicture}
+\end{document}
